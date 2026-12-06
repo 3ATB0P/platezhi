@@ -17,6 +17,11 @@ h1{font-size:21px;margin:6px 0 4px}
 .tbl a{color:var(--art);font-weight:700}
 #tblst.ok{color:var(--ok);font-weight:700}
 #tblst.err{color:var(--chg);font-weight:700}
+.rdy{margin:2px 0 8px;padding:10px 12px;border-radius:10px;font-size:15px;line-height:1.3;background:var(--band);color:var(--bandink);border:1px solid var(--line)}
+.rdy[hidden]{display:none}
+.rdy b{display:block;font-size:16px;margin-bottom:2px}
+.rdy.ok{border:2px solid var(--ok);color:var(--ok)}
+.rdy.warn{border:2px solid var(--chg)}
 h2{background:var(--band);color:var(--bandink);font-size:16px;margin:16px 0 0;padding:10px 12px;border-radius:10px 10px 0 0}
 .card{background:var(--card);border:1px solid var(--line);border-top:0;border-radius:0 0 10px 10px}
 .row{display:grid;grid-template-columns:minmax(0,1fr) 156px;gap:10px;align-items:center;padding:10px 12px;border-top:1px solid var(--line)}
@@ -39,8 +44,9 @@ h2{background:var(--band);color:var(--bandink);font-size:16px;margin:16px 0 0;pa
 </head>
 <body>
 <main>
-<h1>Сканер QR-кодов платёжек <small class="ver">v7 · 06.12</small></h1>
+<h1>Сканер QR-кодов платёжек <small class="ver">v8 · 06.12</small></h1>
 <p class="tbl"><span id="tblst">Таблица: не подключена</span> · <a href="#" id="tblset">настроить</a></p>
+<div id="rdy" class="rdy" hidden></div>
 <div id="app"></div>
 <button id="clear" type="button">Очистить таблицу на новый месяц</button>
 </main>
@@ -56,7 +62,8 @@ h2{background:var(--band);color:var(--bandink);font-size:16px;margin:16px 0 0;pa
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jsQR/1.4.0/jsQR.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/zxing-wasm@3.1.4/dist/iife/reader/index.js"></script>
 <script>
-// Сканер v7 · 06.12.2026. Страница только считывает QR и отправляет в Google Таблицу сумму и полный текст кода (реквизиты).
+// Сканер v8 · 06.12.2026. Страница только считывает QR и отправляет в Google Таблицу сумму и полный текст кода (реквизиты).
+// При открытии и после каждой отправки поля заполняются суммами из таблицы; на телефоне ничего не хранится.
 // Округление, итоги, контроль оплаты и новые QR-коды — в таблице.
 const BLOCKS=[
  ['Тракторостроителей 8А',[['gy','Тракторостр 8А','ЖКХ'],['gm','Тракторостр 8А','Ситиматик']]],
@@ -93,6 +100,24 @@ const tblEl=document.getElementById('tblst');
 function tbl(text,cls){tblEl.textContent='Таблица: '+text;tblEl.className=cls||''}
 function tblInit(){SU&&ST?tbl('подключена'):tbl('не подключена')}
 tblInit();
+// Готовность к оплате: ответ скрипта таблицы {ready, entered, total, missing, noReq}
+const rdyEl=document.getElementById('rdy');
+// Поля страницы = суммы «Было» из таблицы (страница сама ничего не хранит); поле, которое сейчас редактируется, не трогаем
+function fillSums(m){
+  if(!m)return;
+  for(const k in R){if(!(k in m)||document.activeElement===R[k].inp)continue;
+    R[k].inp.value=m[k]==null?'':m[k].toFixed(2).replace('.',',')}
+}
+function showStatus(st){
+  if(!st){rdyEl.hidden=true;return}
+  fillSums(st.sums);
+  rdyEl.hidden=false;
+  if(st.ready){rdyEl.className='rdy ok';rdyEl.innerHTML='<b>✓ Все '+st.total+' квитанций внесены</b>Суммы округлены, QR-коды в таблице готовы — можно оплачивать.';return}
+  let h='<b>Внесено '+st.entered+' из '+st.total+'</b>';
+  if(st.missing.length)h+='Осталось: '+st.missing.join(', ')+'.';
+  if(st.noReq.length)h+=(st.missing.length?'<br>':'')+'Нет реквизитов для QR (сумма введена вручную) — отсканируйте: '+st.noReq.join(', ')+'.';
+  rdyEl.className='rdy'+(st.noReq.length?' warn':'');rdyEl.innerHTML=h;
+}
 async function post(body){ // сначала обычный запрос (читаем ответ), при ошибке CORS — без ответа
   const o={method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)};
   try{const r=await fetch(SU,o);return await r.json()}
@@ -103,6 +128,7 @@ async function send(k,kop,qr){
   tbl(qr?'отправляю сумму и реквизиты…':'отправляю…');
   const b={token:ST,key:k,value:kop==null?null:kop/100}; if(qr)b.qr=qr;
   const j=await post(b);
+  if(j.status)showStatus(j.status);
   j.ok?tbl(j.blind?'отправлено (без подтверждения)':'записано в '+j.cell+(j.qr?' · '+j.qr:''),'ok'):tbl('ошибка: '+j.error,'err');
 }
 document.getElementById('tblset').onclick=async e=>{
@@ -113,8 +139,11 @@ document.getElementById('tblset').onclick=async e=>{
   try{localStorage.setItem('gsu',SU);localStorage.setItem('gst',ST)}catch(e){}
   if(!SU||!ST){tblInit();return}
   tbl('проверяю…');const j=await post({token:ST,ping:true});
+  showStatus(j.status);
   j.ok?tbl(j.blind?'адрес сохранён (ответ не проверен)':'подключена','ok'):tbl('ошибка: '+j.error,'err');
 };
+
+if(SU&&ST)post({token:ST,ping:true}).then(j=>showStatus(j.status)); // при открытии страницы — текущая готовность
 
 /* ---- Живая камера: встроенный BarcodeDetector, запасной jsQR ---- */
 const ov=document.getElementById('ov'), vid=document.getElementById('vid'), msg=document.getElementById('msg'), stat=document.getElementById('stat'), zoomEl=document.getElementById('zoom');
@@ -212,6 +241,7 @@ document.getElementById('clear').onclick=async()=>{
   if(bad.length)tbl('ошибка при очистке: '+bad[0].error,'err');
   else if(!paid.ok)tbl(/неизвестная строка/.test(paid.error||'')?'суммы очищены, но для сброса «Оплачено» нужно обновить скрипт (инструкция, п. 9)':'суммы очищены, ошибка сброса «Оплачено»: '+paid.error,'err');
   else tbl(res.concat(paid).some(j=>j.blind)?'очистка отправлена (без подтверждения)':'очищено: суммы и отметки «Оплачено»','ok');
+  post({token:ST,ping:true}).then(j=>showStatus(j.status)); // ответы очистки приходят вразнобой — итог берём отдельным запросом
 };
 </script>
 </body>
